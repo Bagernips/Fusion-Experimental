@@ -1,8 +1,27 @@
-# Windows x64 source build
+# Fusion Experimental 005 | Build from source
 
-Use a fresh short writable directory, a Visual Studio x64 developer terminal with the Windows SDK, clang-cl, lld-link, Git, CMake, Ninja, Python 3.11+ with Tk, and Vulkan SDK tools including glslangValidator. Run Build.cmd from this directory. Internet access is needed for the dependencies. The build downloads the 14 Git projects in dependencies.json. CMake also uses pinned FetchContent sources and downloads Noto Sans fonts with SHA-256 checks. The Windows FFmpeg ZIP is checked before CMake configuration. The executable and helper are staged in build alongside the portable launcher. Use a clean build directory. Never build on top of your playable installation.
+Use Windows x64 with Visual Studio or Build Tools (Desktop development with C++, MSVC x64 tools and Windows SDK). Install LLVM with clang-cl and lld-link, Git for Windows, recent CMake and Ninja, 64-bit Python 3.11+ with Tcl/Tk, and the Vulkan SDK with glslangValidator. Make these tools available on PATH. Use the x64 Native Tools Command Prompt. Internet access to GitHub, its release downloads and raw.githubusercontent.com is required for a normal fresh build. Reserve additional disk space for dependencies and compilation.
 
-Run python tools/dependencies.py --check to check pins after fetching. Run python tools/test.py for six standalone compiler checks. Run build\\PlayFusion.cmd --check to check startup without gameplay.
+In the x64 developer prompt run these checks. Each tool needs to resolve to a real installation.
+
+```bat
+where cl rc clang-cl lld-link git cmake ninja python glslangValidator
+python -c "import sys, tkinter; print(sys.version, sys.maxsize, tkinter.TkVersion)"
+```
+
+1. Extract the **source ZIP** to a short, fresh, writable NTFS path, for example `C:\Dev\Fusion`. Open the x64 Native Tools Command Prompt in the directory containing `Build.cmd` and `CMakeLists.txt`.
+2. Run `Build.cmd`. Wait for exit code 0 and the installation check to pass. If the build fails, resolve the first error before trying to launch. After an interrupted dependency fetch, extract a fresh copy.
+3. Confirm `build\Fusion.exe` and `build\PlayFusion.cmd` exist. Run `build\PlayFusion.cmd --check`, then `build\PlayFusion.cmd`. Keep the build folder together. The files under `distribution` are templates and cannot launch the emulator by themselves.
+
+## What Build.cmd does
+
+The script checks tools, fetches and checks 14 Git revisions listed in dependencies.json, and verifies the Windows FFmpeg ZIP by SHA-256. CMake obtains Opus, OpenXR, Xbyak, Zydis with Zycore, Zstd and ZArchive, applies the ZArchive patch, and verifies the Noto Sans downloads. Ninja compiles the Release target. The staging script links FusionStageChecksum.dll from the new xxHash library, copies the launcher and sets local integrity hashes. Four jobs are used unless CMAKE_BUILD_PARALLEL_LEVEL is set.
+
+The check starts the executable in help mode, validates the profile and packaged runtime files, tests the checksum helper and checks Tk and the Vulkan loader. It does not start a game, exercise rendering, test controller input or certify hardware compatibility.
+
+Use a fresh build directory, separate from any playable installation. Preserve your work if setup stops. For a missing tool, reopen the x64 developer prompt after fixing PATH. For a failed download, check network access and retry in a fresh extraction. Do not bypass failed hash checks. For a runtime error, check the Visual C++ x64 Redistributable, Vulkan driver and Python with Tk. See [setup](distribution/START.md) for play requirements.
+
+Optional checks after fetching are `python tools\dependencies.py --check` and `python tools\test.py`. The latter runs six standalone compiler checks.
 
 ## Snapshot provenance
 

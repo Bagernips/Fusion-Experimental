@@ -254,6 +254,30 @@ def pick(title,pattern):
     root=Tk();root.withdraw()
     try:return filedialog.askopenfilename(title=title,filetypes=[('Fusion',pattern)],parent=root)
     finally:root.destroy()
+def check_runtime():
+    import ctypes
+    import tkinter
+    import calibrate, coverage_local, graphics_setup, localprep, menu_setup, opening, scene
+    require(__debug__ and sys.maxsize > 2**32, 'Use 64-bit Python with assertions enabled.')
+    require(sha(ROOT/'Fusion.exe') == EXE, 'Startup executable pin mismatch')
+    require(localprep.hash_function()(b'') == 0x2d06800538d394c2, 'Checksum self-test failed')
+    for style in ('Regular','Bold','Italic','BoldItalic'):
+        font=ROOT/'assets'/'fonts'/('NotoSans-'+style+'.ttf')
+        require(font.is_file() and font.stat().st_size > 0, 'Missing font '+font.name)
+    # Load the system Vulkan runtime, independent of the SDK and PATH.
+    ctypes.WinDLL('vulkan-1.dll', winmode=0x800).vkCreateInstance
+    t=tkinter.Tk()
+    try:
+        t.withdraw()
+        require(t.tk.call('info','patchlevel'), 'Tk unavailable')
+    finally:
+        t.destroy()
+    result=subprocess.run([str(ROOT/'Fusion.exe'),'--help'],cwd=ROOT,
+                          stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=30)
+    require(result.returncode == 0 and b'--game' in result.stdout,
+            'Fusion.exe startup failed (code %s). Check the Visual C++ x64 runtime.' % result.returncode)
+    say('Installation check passed. Game setup and rendering have not been tested.')
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('game',nargs='?')
@@ -268,7 +292,7 @@ def main():
     opt=parser.parse_args()
     cfg=check_files()
     say('Fusion   |   936p to 4K   |   2x frame generation   |   Local learning')
-    if opt.check:return
+    if opt.check:return check_runtime()
     with exclusive():
         cache=ROOT/'_PipelineCache';saved=ROOT/'game.txt';safe(saved)
         mode=opt.mode

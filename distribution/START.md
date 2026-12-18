@@ -1,8 +1,10 @@
-# Fusion for Windows x64 · Experimental 005
+# Fusion Experimental 005 | Setup and recovery
 
-Use Windows x64 with x86-64-v3 support, Vulkan, the Visual C++ x64 runtime, Python 3.11+ with Tk on PATH and a controller. Use standard Python settings with assertions enabled. The temporary game view requires permission to create file symbolic links on a filesystem that supports them. The app needs more than 7 GiB free plus space for temporary data and backups.
+Use 64-bit Windows, an x86-64-v3 CPU, a Vulkan GPU with its Windows driver, the Microsoft Visual C++ x64 Redistributable and 64-bit Python 3.11+ including Tcl/Tk. Put python.exe on PATH and leave Python assertions enabled. No pip packages are needed.
 
-Extract into a new writable folder outside the game and separate from other Fusion installations. Keep all files together. This preview targets your own compatible installation of PPSA03671 version 01.001.005 and checks both executable and configuration. It uses Fusion 4K reconstruction from 1664 × 936 and Fusion 2× frame generation. Use a 3840 × 2160 display.
+For play, use your own compatible installation of Marvel's Wolverine (PPSA03671, 01.001.005), a controller and a 3840 x 2160 display. Back up your saves. Keep Fusion in a separate writable NTFS folder with permission to create file symbolic links. Allow at least 12 GiB free for local preparation, plus game and backup space. The Windows build is unsigned. No game, firmware, keys, saves or learned cache are included.
+
+Run the commands below from the folder containing both Fusion.exe and PlayFusion.cmd. This is Fusion in the Windows ZIP or Fusion\build after compiling the source.
 
 ## Choose an option in PlayFusion.cmd
 
@@ -23,13 +25,13 @@ PlayFusion.cmd --verify
 PlayFusion.cmd --mode quick
 ```
 
-The first command checks the launcher profile without entering the game. Use the archive verifier for the full file list. The second runs preparation without starting the final controller session.
+The check starts the executable in help mode, validates the profile and packaged runtime files, tests the checksum helper and checks Tk and the Vulkan loader. It does not start a game, exercise rendering, test controller input or certify hardware compatibility. The second command prepares without starting the final controller session. Use --verify only after preparation.
 
 ## What stays local
 
 Fusion keeps the game path, settings, saves, driver cache, journal, generated stages and usage logs on this PC. Each new scene can demand unfamiliar shader combinations. Revisiting learned content may reduce compilation pauses. Some freezes and slow frames remain possible. After a successful combined session the launcher can save first-controller-coverage.json and last-coverage.json with counts of requested and previously prepared keys. A key match alone cannot establish driver execution time.
 
 
-## RC 005
+## Experimental 005
 
 This is an unsigned experimental build. First-time setup has not been verified to completion. It uses the Take 005 recorder source rebuilt with a relative source path. Recording is inactive. Setup creates new local data. The published Take 005 figures measured a separate, mature installation. Allow at least 12 GiB of free space for testing, more for backups.
