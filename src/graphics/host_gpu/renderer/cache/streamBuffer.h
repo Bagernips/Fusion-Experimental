@@ -1,0 +1,170 @@
+#ifndef EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_STREAMBUFFER_H_
+#define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_STREAMBUFFER_H_
+
+#include "common/abi.h"
+#include "common/assert.h"
+#include "common/common.h"
+#include "graphics/host_gpu/vulkanCommon.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+VK_DEFINE_HANDLE(VmaAllocation)
+
+namespace Libs::Graphics {
+
+class CommandBuffer;
+class CommandScheduler;
+struct StreamBufferTestAccess;
+struct GraphicContext;
+
+enum class MemoryUsage : uint8_t {
+	DeviceLocal,
+	Upload,
+	Download,
+	Stream,
+};
+
+inline constexpr vk::BufferUsageFlags ReadFlags =
+    vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eUniformBuffer |
+    vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eVertexBuffer |
+    vk::BufferUsageFlagBits::eIndirectBuffer;
+
+inline constexpr vk::BufferUsageFlags AllFlags =
+    ReadFlags | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eStorageBuffer;
+
+class Buffer {
+public:
+	// sparse_residency: device-local pages bound by Back() only (GraphicContext::sparse_page_table). zero_page: the pages not
+	// backed are all bound to one shared page of zeros (sparse aliased) instead of unbound.
+	Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsage usage,
+	       uint64_t cpu_address, vk::BufferUsageFlags flags, uint64_t size, bool sparse_residency = false,
+	       bool zero_page = false);
+	~Buffer();
+	KYTY_CLASS_NO_COPY(Buffer);
+
+	[[nodiscard]] vk::Buffer         Handle() const noexcept { return m_buffer; }
+	[[nodiscard]] uint64_t           Size() const noexcept { return m_size; }
+	[[nodiscard]] std::span<uint8_t> Mapped() const noexcept { return m_mapped; }
+	[[nodiscard]] bool               IsCoherent() const noexcept { return m_coherent; }
+	[[nodiscard]] MemoryUsage        Usage() const noexcept { return m_usage; }
+	[[nodiscard]] uint64_t           CpuAddress() const noexcept { return m_cpu_address; }
+	[[nodiscard]] vk::DeviceAddress  BufferDeviceAddress() const noexcept {
+		EXIT_IF(m_device_address == 0);
+		return m_device_address;
+	}
+	[[nodiscard]] uint64_t           Offset(uint64_t address) const noexcept {
+		return address - m_cpu_address;
+	}
+	[[nodiscard]] bool IsInBounds(uint64_t address, uint64_t size) const noexcept {
+		return address >= m_cpu_address && size <= Size() &&
+		       address - m_cpu_address <= Size() - size;
+	}
+	void               IncreaseStreamScore(int score) noexcept { stream_score += score; }
+	[[nodiscard]] int  StreamScore() const noexcept { return stream_score; }
+	void               Flush(uint64_t offset, uint64_t size);
+	void               Invalidate(uint64_t offset, uint64_t size);
+	void CopyFrom(CommandBuffer& command, const Buffer& source, uint64_t source_offset,
+	              uint64_t destination_offset, uint64_t size);
+	void Fill(uint64_t offset, uint64_t size, uint32_t value);
+	// A sparse buffer: binds (out before the next submit) and zeroes the pages of [offset, offset + size) not bound yet.
+	// Nothing for an ordinary one.
+	void Back(uint64_t offset, uint64_t size);
+	[[nodiscard]] bool IsSparse() const noexcept { return m_page_size != 0; }
+	[[nodiscard]] uint64_t PageSize() const noexcept { return m_page_size; }
+	[[nodiscard]] bool HasZeroPage() const noexcept { return m_zero_page != nullptr; }
+	[[nodiscard]] bool IsBacked(uint64_t offset) const noexcept { return !IsSparse() || m_pages[offset / m_page_size] != nullptr; }
+	[[nodiscard]] uint64_t BackedBytes() const noexcept { return m_backed_pages * m_page_size; }
+
+	// BufferCache state lives directly on the resource.
+	// The guest range last found to have no CPU-dirty page, and RegionManager's count for it.
+	uint64_t clean_begin = 0;
+	uint64_t clean_end   = 0;
+	uint64_t clean_count = 0;
+	uint64_t read_back   = UINT64_MAX; // the megabyte of guest addresses last read back from it
+	bool   is_deleted   = false;
+	int    stream_score = 0;
+	size_t lru_id       = 0;
+	mutable uint64_t lru_tick = 0; // of its last touch of the LRU list, so that a repeated touch needn't read the list's entry
+
+protected:
+	[[nodiscard]] GraphicContext&   Graphics() const noexcept { return *m_graphics; }
+	[[nodiscard]] CommandScheduler& Scheduler() const noexcept { return *m_scheduler; }
+
+private:
+	[[nodiscard]] vk::BufferMemoryBarrier Barrier(uint64_t offset, uint64_t size,
+	                                              vk::AccessFlags source,
+	                                              vk::AccessFlags destination) const;
+
+	GraphicContext*               m_graphics    = nullptr;
+	CommandScheduler*             m_scheduler   = nullptr;
+	MemoryUsage                   m_usage       = MemoryUsage::DeviceLocal;
+	uint64_t                      m_cpu_address = 0;
+	vk::DeviceAddress             m_device_address = 0;
+	vk::Buffer                    m_buffer     = nullptr;
+	VmaAllocation                 m_allocation = nullptr;
+	uint64_t                      m_size;
+	bool                          m_coherent = false;
+	std::span<uint8_t>            m_mapped;
+	uint64_t                      m_page_size = 0; // a sparse buffer's bind granularity
+	uint64_t                      m_sparse_size = 0; // a sparse buffer's Vulkan size: m_size up to a whole sparse block
+	vk::MemoryRequirements        m_page_requirements;
+	std::vector<VmaAllocation>    m_pages; // a sparse buffer's bound pages (null: not bound)
+	uint64_t                      m_backed_pages = 0;
+	VmaAllocation                 m_zero_page    = nullptr; // under every page not backed (zero_page)
+};
+
+class StreamBuffer final: public Buffer {
+public:
+	// A committed download range, in a buffer of its own when the ring cannot hold it. `owner`
+	// keeps that buffer alive until the host reads it.
+	struct Download {
+		Buffer*                 buffer;
+		uint8_t*                mapped;
+		uint64_t                offset;
+		std::unique_ptr<Buffer> owner;
+	};
+
+	StreamBuffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsage usage,
+	             uint64_t size);
+
+	[[nodiscard]] std::pair<uint8_t*, uint64_t> Map(uint64_t size, uint64_t alignment = 0,
+	                                                bool allow_wait = true);
+    // A failed probe consumes no bytes, watches or completion rights.
+    [[nodiscard]] std::pair<uint8_t*,uint64_t> MapSpareUpload(uint64_t bytes,uint64_t alignment);
+	void                                        Commit();
+	[[nodiscard]] Download                      MapDownload(uint64_t size, uint64_t alignment);
+	[[nodiscard]] uint64_t Copy(const void* source, uint64_t size, uint64_t alignment = 0);
+
+private:
+	friend struct StreamBufferTestAccess;
+
+	struct Watch {
+		uint64_t tick        = 0;
+		uint64_t upper_bound = 0;
+	};
+
+	[[nodiscard]] static bool NormalizeReservation(bool coherent, uint64_t atom, uint64_t& size,
+	                                               uint64_t& alignment);
+	[[nodiscard]] bool        WaitPendingOperations(const std::vector<Watch>& watches,
+	                                                std::optional<size_t>     invalidation_mark,
+	                                                uint64_t requested_upper_bound, bool allow_wait,
+	                                                size_t& wait_cursor, uint64_t& wait_bound);
+
+	uint64_t              m_offset      = 0;
+	uint64_t              m_mapped_size = 0;
+	std::vector<Watch>    m_current_watches;
+	size_t                m_current_watch_cursor = 0;
+	std::optional<size_t> m_invalidation_mark;
+	std::vector<Watch>    m_previous_watches;
+	size_t                m_wait_cursor = 0;
+	uint64_t              m_wait_bound  = 0;
+};
+
+} // namespace Libs::Graphics
+
+#endif // EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_STREAMBUFFER_H_

@@ -1,0 +1,55 @@
+{
+  "name": "Marvel's Wolverine",
+  "id": "PPSA03671",
+  "version": "01.001.005",
+  "process": "eboot.bin",
+  "credits": [
+    "paulohenriquesn (Frank PR #5)"
+  ],
+  "mods": [
+    {
+      "name": "Fusion internal 1664x936",
+      "enabled": true,
+      "type": "checkbox",
+      "memory": [
+        {
+          "offset": "09B7E898",
+          "on": "80060000a8030000",
+          "off": "80060000A8030000"
+        },
+        {
+          "offset": "09B7E884",
+          "on": "00070000F0030000",
+          "off": "00070000F0030000"
+        },
+        {
+          "offset": "09B7E870",
+          "on": "8007000038040000",
+          "off": "8007000038040000"
+        }
+      ]
+    },
+    {
+      "name": "Fusion base VideoOut 1080p",
+      "enabled": true,
+      "type": "checkbox",
+      "memory": [
+        {
+          "offset": "03B0D28D",
+          "on": "400b000054060000",
+          "off": "000F000070080000"
+        },
+        {
+          "offset": "03B0D2C7",
+          "on": "400b0000",
+          "off": "000F0000"
+        },
+        {
+          "offset": "03B0D2CD",
+          "on": "54060000",
+          "off": "70080000"
+        }
+      ]
+    }
+  ]
+}

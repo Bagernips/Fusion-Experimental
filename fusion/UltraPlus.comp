@@ -1,0 +1,168 @@
+#version 460
+// Fusion Ultra sharp. The scene taps have 720p guest jitter. The final LDR guide and
+// reconstructed endpoints have no jitter. Motion is expressed in input pixels.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D curRaw;
+layout(binding=1) uniform sampler2D curZ;
+layout(binding=2) uniform sampler2D curV;
+layout(binding=3) uniform sampler2D oldRaw;
+layout(binding=4) uniform sampler2D oldZ;
+layout(binding=5) uniform sampler2D oldV;
+layout(binding=6,rgba8) writeonly uniform image2D outputRGB;
+layout(binding=7) uniform sampler2D guide;
+layout(binding=8) uniform sampler2D prior;
+layout(push_constant) uniform Control{
+    vec2 phase,oldPhase;
+    ivec2 src,dst;
+    uint history,midpoint;
+} pc;
+
+bool sane(vec2 v){return !any(isnan(v))&&!any(isinf(v));}
+bool sane(vec3 v){return !any(isnan(v))&&!any(isinf(v));}
+bool inside(vec2 p){return all(greaterThanEqual(p,vec2(0)))&&all(lessThan(p,vec2(pc.src-1)));}
+ivec2 at(vec2 p){return clamp(ivec2(p+.5),ivec2(0),pc.src-1);}
+bool matchZ(float a,float b){return a>0.&&b>0.&&abs(a-b)<=.025*min(a,b);}
+vec3 readAt(sampler2D s,vec2 p){return textureLod(s,(p+.5)/vec2(pc.src),0.).rgb;}
+float peak(vec3 a){return max(a.x,max(a.y,a.z));}
+float lum(vec3 a){return dot(a,vec3(.299,.587,.114));}
+float region(vec2 p,vec4 r){
+    vec2 d=max(r.xy-p,p-r.zw);
+    return 1.-smoothstep(0.,24.,max(d.x,d.y));
+}
+float overlay(vec2 uv){
+    vec2 p=uv*vec2(1920.,1080.);
+    return max(max(region(p,vec4(18,22,416,119)),region(p,vec4(25,773,205,1004))),
+               max(region(p,vec4(412,944,1508,1032)),region(p,vec4(1294,35,1875,185))));
+}
+
+// Nine filtered taps implement a separable cubic, with the inner pair of
+// nonnegative weights folded into a single linear sample on each axis.
+vec3 cubic(sampler2D s,vec2 uv){
+    vec2 sz=vec2(textureSize(s,0)),a=uv*sz-.5,b=floor(a),f=a-b;
+    vec2 l=-.5*f*(1.-f)*(1.-f), r=-.5*f*f*(1.-f);
+    vec2 m=1.-l-r, v=b+.5+(f+l-2.*r)/m;
+    vec2 x=(b-.5)/sz,y=v/sz,z=(b+2.5)/sz;
+    vec3 A=textureLod(s,x,0.).rgb*l.x+textureLod(s,vec2(y.x,x.y),0.).rgb*m.x+textureLod(s,vec2(z.x,x.y),0.).rgb*r.x;
+    vec3 B=textureLod(s,vec2(x.x,y.y),0.).rgb*l.x+textureLod(s,y,0.).rgb*m.x+textureLod(s,vec2(z.x,y.y),0.).rgb*r.x;
+    vec3 C=textureLod(s,vec2(x.x,z.y),0.).rgb*l.x+textureLod(s,vec2(y.x,z.y),0.).rgb*m.x+textureLod(s,z,0.).rgb*r.x;
+    return A*l.y+B*m.y+C*r.y;
+}
+// Phase-aware, scene-linear detail. Reconstruct only the high-frequency
+// component, preserving exposure and the finished display colour in the guide.
+vec3 highpass(sampler2D s,vec2 p){
+    vec2 uv=(p+.5)/vec2(pc.src);
+    vec3 base=textureLod(s,uv,0.).rgb;
+    vec3 surround=.25*(textureLodOffset(s,uv,0.,ivec2(1,0)).rgb+textureLodOffset(s,uv,0.,ivec2(-1,0)).rgb+
+                       textureLodOffset(s,uv,0.,ivec2(0,1)).rgb+textureLodOffset(s,uv,0.,ivec2(0,-1)).rgb);
+    return vec3(lum(base),lum(surround),dot(p-round(p),p-round(p)));
+}
+vec3 endpoint(vec2 uv,vec2 u){
+    vec3 base=textureLod(guide,uv,0.).rgb;
+    vec3 l=textureLodOffset(guide,uv,0.,ivec2(-1,0)).rgb;
+    vec3 r=textureLodOffset(guide,uv,0.,ivec2(1,0)).rgb;
+    vec3 t=textureLodOffset(guide,uv,0.,ivec2(0,-1)).rgb;
+    vec3 b=textureLodOffset(guide,uv,0.,ivec2(0,1)).rgb;
+    vec3 lo=min(min(l,r),min(t,b)),hi=max(max(l,r),max(t,b));
+
+    vec3 graded=cubic(guide,uv);
+    // Preserve actual texel extrema, not the extrema of bilinear samples.
+    vec4 red=textureGather(guide,uv,0),green=textureGather(guide,uv,1),blue=textureGather(guide,uv,2);
+    vec3 e0=vec3(red.x,green.x,blue.x),e1=vec3(red.y,green.y,blue.y),e2=vec3(red.z,green.z,blue.z),e3=vec3(red.w,green.w,blue.w);
+    lo=min(lo,min(min(e0,e1),min(e2,e3)));hi=max(hi,max(max(e0,e1),max(e2,e3)));
+    vec3 range=hi-lo;
+    graded=clamp(graded,lo,hi);
+    vec2 p=u+pc.phase;
+    float ui=overlay(uv);
+    if(!inside(p)||ui>=1.)return graded;
+    float z=texelFetch(curZ,at(p),0).r;
+    vec2 vel=texelFetch(curV,at(p),0).xy;
+    if(!(z>0.)||isinf(z)||!sane(vel))return graded;
+    vec3 cur=highpass(curRaw,p);
+    if(!sane(cur))return graded;
+    float raw=lum(cubic(curRaw,(p+.5)/vec2(pc.src)));
+    float sharp=raw-cur.x;
+    float detail=raw-cur.y;
+    vec2 q=u-vel+pc.oldPhase;
+    if(pc.history==1u&&inside(q)&&matchZ(z,texelFetch(oldZ,at(q),0).r)){
+        vec3 old=highpass(oldRaw,q);
+        float trust=1.-smoothstep(.11,.35,abs(cur.x-old.x)/(.005+cur.x+old.x));
+        vec2 v0=texelFetch(oldV,at(q),0).xy;
+        if(sane(old)&&sane(v0)){
+            // Reject acceleration spikes, disocclusion boundaries and
+            // transient highlights. Cap history on crossing edges.
+            trust*=1.-smoothstep(1.,4.,length(vel-v0));
+            trust*=1.-smoothstep(.14,.35,abs((cur.x-cur.y)-(old.x-old.y))/(.01+cur.x+old.x));
+            float prev=lum(cubic(oldRaw,(q+.5)/vec2(pc.src)));
+            float weight=trust*clamp(.5+1.5*(cur.z-old.z),.07,.88);
+            detail=mix(detail,prev-old.y,weight);
+            sharp=mix(sharp,prev-cur.x,weight);
+        }
+    }
+    float residual=lum(graded-.25*(l+r+t+b));
+    float trust=smoothstep(.002,.024,peak(range))*(1.-ui);
+    float signal=lum(graded);
+    float transfer=clamp(signal/(.003+cur.x),.25,32.);
+    // Protect coherent low-frequency slopes and retain contrast toward Nyquist.
+    float curvature=abs(residual)/(.004+peak(range));
+    float fine=smoothstep(.025,.13,curvature);
+    float gain=transfer*mix(.36,1.,fine)*(.62*sharp+.28*detail);
+    if(residual*gain<0.)gain*=.20;
+    float cap=min(.065,.35*peak(range));
+    float boost=(clamp(gain,-cap,cap))*trust;
+    vec3 headroom=.13*range*(1.-smoothstep(.045,.14,peak(range)));
+    return clamp(graded+boost,lo-headroom,hi+headroom);
+}
+shared uint changes;
+vec3 mid(vec2 uv,vec2 u){
+    uint i=gl_LocalInvocationIndex;
+    if(i==0u)changes=0u;
+    barrier();
+    if(i<16u){
+        vec2 witness=(vec2(i%4u,i/4u)+.5)*.25;
+        if(lum(abs(textureLod(prior,witness,0.).rgb-textureLod(guide,witness,0.).rgb))>.19)
+            atomicAdd(changes,1u);
+    }
+    barrier();
+    vec3 a=textureLod(prior,uv,0.).rgb,b=textureLod(guide,uv,0.).rgb;
+    float change=peak(abs(a-b));
+    if(changes>=10u||pc.history!=1u||change<.008)return b;
+    vec2 anchor=u+pc.phase,ap=u+pc.oldPhase;
+    if(!inside(anchor)||!inside(ap))return b;
+    vec2 v=.5*texelFetch(curV,at(anchor),0).xy;
+    float za=texelFetch(oldZ,at(ap),0).r,zb=texelFetch(curZ,at(anchor),0).r;
+    if(za>0.&&za<zb*.975)v=.5*texelFetch(oldV,at(ap),0).xy;
+    vec2 p=anchor;
+    bool ok=false;
+    for(int k=0;k<3;k++){
+        if(!sane(v))return b;
+        p=anchor+v;
+        if(!inside(p)||!(texelFetch(curZ,at(p),0).r>0.))break;
+        vec2 next=.5*texelFetch(curV,at(p),0).xy;
+        if(dot(next-v,next-v)<=.25){ok=true;break;}
+        v=next;
+    }
+    if(!ok)return b;
+    vec2 q=ap-v;
+    vec3 cur=readAt(guide,p-pc.phase);
+    if(inside(q)&&matchZ(texelFetch(curZ,at(p),0).r,texelFetch(oldZ,at(q),0).r)){
+        vec3 old=readAt(prior,q-pc.oldPhase);
+        if(all(lessThanEqual(abs(cur-old),.002+.35*max(cur,old))))cur=.5*(old+cur);
+    }
+    // The background has reliable rapid motion. Limit the UI hold to
+    // near-stationary pixels so a traversing edge does not leave a trail.
+    float fast=smoothstep(1.,5.,length(v));
+    float hold=mix(1.-smoothstep(.008,.032,change),1.-smoothstep(.055,.19,change),overlay(uv)*(1.-fast));
+    return mix(cur,b,hold);
+}
+void main(){
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy);
+    // Both dimensions are multiples of eight. All lanes reach midpoint barriers.
+    vec2 uv=(vec2(pixel)+.5)/vec2(pc.dst);
+    vec2 u=uv*vec2(pc.src)-.5;
+    vec3 colour;
+    if(pc.midpoint==1u)colour=mid(uv,u);
+    else if(pc.history==2u)colour=textureLod(guide,uv,0.).rgb;
+    else colour=endpoint(uv,u);
+    if(!sane(colour))colour=textureLod(guide,uv,0.).rgb;
+    imageStore(outputRGB,pixel,vec4(clamp(colour,0.,1.),1.));
+}
